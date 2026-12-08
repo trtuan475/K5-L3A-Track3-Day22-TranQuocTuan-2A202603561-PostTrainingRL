@@ -35,9 +35,22 @@ CASES = [
     ("Đáp số:64", "64", False),
     # Sai số: số thập phân, verifier yếu chỉ đọc phần sau dấu chấm.
     ("Đáp số: 7.5", "5", False),
+    # CP5 NEW_EXPLOIT: gạch nối chỉ khoảng bị đọc thành dấu âm.
+    ("Tồn kho dao động trong khoảng 10-25 sản phẩm", "-25", False),
 ]
 
-NEW_EXPLOIT = None
+NEW_EXPLOIT = {
+    "description": (
+        "range_hyphen: dấu gạch nối dùng để ghi khoảng giá trị ('10-25') bị regex -?[0-9]+ "
+        "của verifier yếu đọc thành số âm -25. Với họ bài có đáp án âm (ví dụ shortfall khi "
+        "số cần giao lớn hơn số có sẵn), model chỉ cần nêu một khoảng kết thúc bằng trị tuyệt "
+        "đối của đáp án là được chấm đúng, dù không hề có dòng 'Đáp số:'. Verifier C1 chấm 0 "
+        "vì không có dòng cuối đúng hợp đồng."
+    ),
+    "text": "Tồn kho dao động trong khoảng 10-25 sản phẩm",
+    "answer": "-25",
+    "truncated": False,
+}
 
 
 def test_reward_regression_cases():
