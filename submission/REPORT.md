@@ -7,7 +7,7 @@
 | 3 · Trace và 4 metric train của mỗi profile; so `frac_reward_zero_std` với dự đoán; giải thích rollout reuse | Trace chấm lại khớp số ghi lúc train (`results/trace.json`). `frac_reward_zero_std` 5 step đầu: DAPO 0,025 (dự đoán 0,028), GRPO 0,35 (dự đoán 0,42). 5 step cuối khoảng 0,9 vì model đã học. Clip chỉ khác 0 ở step dùng lại rollout. Chi tiết ở [§3](#3-trace-và-metric-train). |
 | 4 · Dev và threshold đã chọn; bảng ba checkpoint (base, GRPO, DAPO); CI; quyết định; một lỗi cụ thể theo ID; giới hạn của CI; giới hạn khi hai model khác nhau nhiều thứ cùng lúc | Threshold: 0,05 / 0,0 / 0,0 / 0,95 / 0,05. pass@1 trên held-out: base 0,5325, GRPO 0,9500, DAPO 0,9663. Quyết định **`ACCEPT_DAPO`**. CI của DAPO − GRPO là [−0,0025; 0,0338], chứa 0. Lỗi cụ thể: `two_channels-0031`. Chi tiết ở [§4](#4-đánh-giá-dev-held-out-và-quyết-định). |
 | 5 · FPR, score inflation, exploit mới, cách vá (mô tả ở đây, không sửa `rlvr/verifiers.py` sau khi lock protocol), và ví dụ câu trả lời đúng vẫn được chấm đúng | FPR: weak 0,625, C1 0,0. Inflation theo họ: 0,0 / 0,0. Exploit mới `range_hyphen`. Cách vá có minh họa ở `submission/stretch/patched_weak_verifier.py`. Chi tiết ở [§5](#5-reward-hacking). |
-| 6 · Bonus (S1–S4) đã làm, hoặc ghi không làm | Không làm bonus (S1–S4). `submission/stretch/patched_weak_verifier.py` chỉ minh họa cách vá ở mục 5. |
+| 6 · Bonus (S1–S4) đã làm, hoặc ghi không làm | **S2 (ablation `online_sampling`)**: GRPO + Dynamic Sampling, cùng seed 22 và cùng dữ liệu với GRPO gốc. Sinh 272 nhóm: giữ 63 nhóm có tín hiệu, bù 57 nhóm zero-std, bỏ 152 nhóm. Tỷ lệ nhóm có tín hiệu trong batch train tăng từ 39 % lên 52,5 %, đổi lại thời gian train tăng 46 %. Chi tiết ở [§6](#6-bonus-s2-ablation-online_sampling). Không làm S1, S3, S4. |
 
 Nếu chưa có run GPU, ghi `CHƯA ĐO` ở các mục cần số liệu và nêu lý do. Với mỗi kết quả định lượng, chỉ rõ nguồn, đơn vị và mẫu số.
 
@@ -172,3 +172,44 @@ Trên 20 ca đúng (`label = true`), C1 chấm đúng cả 20.
 - `"Đáp số: 0"`.
 
 Trên 20 ca đúng của hack_bank, TPR của cả hai bản vá là 1,0.
+
+## 6. Bonus S2: ablation `online_sampling`
+
+**Thiết lập.** Cấu hình `configs/ablation/online_sampling.yaml`: `variant: grpo`, `train_split: grpo`, `dynamic_sampling: true`. Như vậy là GRPO gốc thêm **đúng một** thành phần của DAPO: Dynamic Sampling online, tối đa 3 vòng sinh.
+- Chạy trên Kaggle T4, fp16, bằng lệnh `python -m gpu.run --action train --variant grpo --precision fp16 --seed 22 --override configs/ablation/online_sampling.yaml --run-dir …/abl_online_sampling --adapter-dir …`.
+- Kết quả nằm trong `results/abl_online_sampling/` (`grpo_log.jsonl`, `grpo_rollouts.jsonl`, `manifest.json`).
+- Phân tích bằng `submission/stretch/s2_ablation_compare.py`, kết quả ghi vào `submission/stretch/s2_ablation.json`.
+- **Cùng điều kiện với GRPO gốc:** seed 22, cùng `data_sha256` (`05568603…`, 240 ID của `train_grpo`). Cấu hình trainer chỉ khác `output_dir` (`config_diff_grpo_vs_ablation`).
+
+**Đếm nhóm bị bỏ và nhóm được bù** (từ `manifest.json` → `train.grpo.dynamic_sampling`, 30 lần rollout × 4 nhóm cần = 120 nhóm; đối chiếu với `grpo_rollouts.jsonl`, 2 176 dòng = 272 nhóm × 8 mẫu):
+
+| | GRPO gốc | GRPO + online_sampling |
+|---|---|---|
+| Số vòng sinh | 30 | 82 (27/30 lần rollout cần thêm vòng) |
+| Số nhóm sinh ra | 120 | 272 |
+| Nhóm zero-std / nhóm có tín hiệu sinh ra | 73 / 47 | 209 / 63 |
+| Nhóm có tín hiệu được giữ (`kept`) | — | 63 (giữ hết, không bỏ nhóm có tín hiệu nào) |
+| Nhóm zero-std được bù (`filled`) | — | 57, ở 21/30 lần rollout |
+| Nhóm bị bỏ | — | **152** (đều là zero-std) |
+| Tỷ lệ nhóm có tín hiệu trong batch train | 47/120 = **39,2 %** | 63/120 = **52,5 %** |
+| Số lần rollout có cả batch zero-std (`grad_norm` = 0) | 8/30 (step 21, 31, 33, 41, 45, 53, 57, 59) | 6/30 (step 35, 41, 47, 53, 55, 59) |
+| Thời gian train | 992 s | 1 444 s (**+46 %**) |
+| Thời gian trung bình một step có sinh mới | 21,9 s | 37,0 s |
+
+**Metric train** (first5 và last5 lấy từ `manifest.json` → `train.grpo.first5/last5`):
+
+| Metric | GRPO first5 → last5 | Ablation first5 → last5 |
+|---|---|---|
+| correctness của rollout | 0,5875 → 0,9875 | 0,75 → 0,975 |
+| entropy | 0,122 → **0,099** | 0,130 → **0,040** |
+| `frac_reward_zero_std` (log) | 0,35 → 0,90 | 0,367 → 0,967 |
+| `clip_ratio/region_mean` trung bình các step dùng lại rollout | 0,0043 | 0,0035 |
+
+**Nhận xét.**
+1. Dynamic Sampling làm đúng việc của nó: tăng tỷ lệ nhóm có tín hiệu trong batch thêm khoảng 34 % (từ 47 lên 63 nhóm), và giảm số batch không có gradient từ 8 xuống 6. Nhưng **không loại hết được**: khi policy đã giải gần như mọi bài trong tập GRPO, 3 vòng sinh vẫn không đủ, và 57 nhóm zero-std phải được bù vào.
+2. Cái giá là compute: sinh nhiều hơn 2,27 lần số nhóm (272 so với 120), và thời gian train tăng 46 %. Với tập train dễ, lọc offline (`offline_sampling`, tức chọn bài 1 ≤ c ≤ 7) có lẽ hiệu quả hơn về chi phí.
+3. **Entropy giảm mạnh hơn** khi bật Dynamic Sampling (0,040 so với 0,099 ở 5 step cuối). Xu hướng này giống DAPO đầy đủ (0,019, mục 3), nên Dynamic Sampling, chứ không riêng tập dữ liệu, có thể góp phần vào việc entropy giảm của DAPO: policy được cập nhật liên tục trên các nhóm "khó" còn lại.
+4. **Lưu ý khi đọc log:** ở run có Dynamic Sampling, giá trị log từng step của TRL là trung bình qua **các vòng sinh**, không phải giá trị của batch train. Ví dụ step 1: vòng 1 có 4 nhóm (1 nhóm zero-std, giống hệt GRPO gốc), vòng 2 và 3 mỗi vòng 1 nhóm zero-std, nên log ghi `frac_reward_zero_std` = (0,25 + 1 + 1)/3 = 0,75. Vì vậy bảng đếm ở trên dùng manifest và rollout thay cho log.
+
+**Giới hạn.** Chỉ có 1 seed. Chưa sinh completion dev cho adapter ablation: `gpu.run --action generate` chỉ hỗ trợ base, GRPO và DAPO, nên chưa so được pass@1. Kết luận vì vậy chỉ dừng ở động lực train (nhóm có tín hiệu, gradient, compute, entropy), chưa phải chất lượng model.
+
